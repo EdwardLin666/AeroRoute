@@ -203,6 +203,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindControls();
   fetchWeather();
   renderActivities();
+  loadSavedActivities();
   updateRoute();
 });
 
@@ -453,8 +454,7 @@ function bindControls() {
   });
 
   elements.clearImportsButton.addEventListener("click", () => {
-    state.importedActivities = [];
-    renderActivities();
+    clearSavedActivities();
   });
 }
 
@@ -609,75 +609,54 @@ async function buildValhallaRoute() {
   const start = routePresets[elements.startInput.value];
   const finish = routePresets[elements.finishInput.value];
 
-  if (!config.useValhalla || !config.valhallaUrl || !start || !finish) {
+  if (!config.useValhalla || !config.routeApiUrl || !start || !finish) {
     setRouteStatus("Demo route active", "error");
     updateRoute(true);
     return;
   }
 
-  setRouteStatus("Building route with local Valhalla...", "live");
+  setRouteStatus("Building route with local backend...", "live");
   setRouteLoading(true);
 
   try {
-    const response = await fetch(`${config.valhallaUrl}/route`, {
+    const response = await fetch(config.routeApiUrl, {
       method: "POST",
       headers: {
-        // Keep this a CORS "simple request"; Valhalla does not answer OPTIONS preflight.
-        "Content-Type": "text/plain",
+        "Content-Type": "application/json",
       },
-      body: JSON.stringify(makeValhallaRequest(start, finish, values)),
+      body: JSON.stringify(makeRouteApiRequest(start, finish, values)),
     });
 
     if (!response.ok) {
-      throw new Error(`Valhalla returned ${response.status}`);
+      throw new Error(`Route API returned ${response.status}`);
     }
 
     const data = await response.json();
-    const leg = data.trip?.legs?.[0];
-    const summary = data.trip?.summary;
-    const coordinates = decodeValhallaShape(leg?.shape || "");
+    const summary = data.summary;
+    const coordinates = data.coordinates || [];
 
     if (!summary || coordinates.length < 2) {
-      throw new Error("Valhalla response did not include a route shape");
+      throw new Error("Route API response did not include a route shape");
     }
 
     state.activeRouteCoordinates = coordinates;
     state.routeSource = "valhalla";
     renderValhallaRoute(summary, values, coordinates);
-    setRouteStatus("Live Valhalla route", "live");
+    setRouteStatus("Live backend route", "live");
   } catch (error) {
     state.routeSource = "demo";
-    setRouteStatus("Valhalla unavailable, showing demo route", "error");
+    setRouteStatus("Route backend unavailable, showing demo route", "error");
     updateRoute(true);
   } finally {
     setRouteLoading(false);
   }
 }
 
-function makeValhallaRequest(start, finish, values) {
+function makeRouteApiRequest(start, finish, values) {
   return {
-    locations: [
-      {
-        lat: start.lat,
-        lon: start.lon,
-      },
-      {
-        lat: finish.lat,
-        lon: finish.lon,
-      },
-    ],
-    costing: "bicycle",
-    costing_options: {
-      bicycle: {
-        bicycle_type: values.surface === "gravel" ? "Hybrid" : "Road",
-        use_roads: values.preferBikeLanes ? 0.35 : 0.55,
-        use_hills: clamp(values.climb / 100, 0, 1),
-        use_living_streets: 0.55,
-      },
-    },
-    directions_options: {
-      units: "kilometers",
-    },
+    start,
+    finish,
+    preferences: values,
   };
 }
 
@@ -996,10 +975,11 @@ function handleFiles(fileList) {
   );
   files.forEach((file) => {
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const activity = parseGpx(String(reader.result), file.name);
-        state.importedActivities.unshift(activity);
+        const savedActivity = await saveActivity(activity);
+        state.importedActivities.unshift(savedActivity || activity);
         renderActivities();
       } catch (error) {
         elements.uploadZone.classList.add("is-dragging");
@@ -1008,6 +988,57 @@ function handleFiles(fileList) {
     };
     reader.readAsText(file);
   });
+}
+
+async function loadSavedActivities() {
+  const config = window.AEROROUTE_CONFIG || {};
+  if (!config.activitiesApiUrl) return;
+
+  try {
+    const response = await fetch(config.activitiesApiUrl);
+    if (!response.ok) throw new Error(`Activities API returned ${response.status}`);
+    const data = await response.json();
+    state.importedActivities = Array.isArray(data.activities) ? data.activities : [];
+    renderActivities();
+  } catch (error) {
+    // The prototype still works with in-browser imports if the backend is unavailable.
+  }
+}
+
+async function saveActivity(activity) {
+  const config = window.AEROROUTE_CONFIG || {};
+  if (!config.activitiesApiUrl) return activity;
+
+  const response = await fetch(config.activitiesApiUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(activity),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Activity save failed with ${response.status}`);
+  }
+
+  const data = await response.json();
+  return data.activity;
+}
+
+async function clearSavedActivities() {
+  const config = window.AEROROUTE_CONFIG || {};
+  state.importedActivities = [];
+  renderActivities();
+
+  if (!config.activitiesApiUrl) return;
+
+  try {
+    await fetch(config.activitiesApiUrl, {
+      method: "DELETE",
+    });
+  } catch (error) {
+    // The UI is already cleared; a refresh will restore records if delete failed.
+  }
 }
 
 function parseGpx(source, fileName) {
@@ -1034,22 +1065,36 @@ function parseGpx(source, fileName) {
     }, 0),
   );
   const duration = getDuration(points);
+  const startedAt = points[0].time || null;
+  const movingTimeSeconds = getDurationSeconds(points);
+  const title = fileName.replace(/\.(gpx|xml)$/i, "").replace(/[-_]+/g, " ");
 
   return {
-    title: fileName.replace(/\.(gpx|xml)$/i, "").replace(/[-_]+/g, " "),
+    title,
+    sourceFilename: fileName,
     date: "Imported just now",
     distance: `${distanceKm.toFixed(1)} km`,
     time: duration || "--",
     gain: `${gain} m`,
+    distanceMeters: Math.round(distanceKm * 1000),
+    movingTimeSeconds,
+    elevationGainMeters: gain,
+    startedAt,
     points: points.map((point) => [point.lng, point.lat]),
+    pointRecords: points.map((point) => [point.lng, point.lat, point.ele, point.time || null]),
   };
 }
 
 function getDuration(points) {
+  const seconds = getDurationSeconds(points);
+  return seconds ? formatMinutes(Math.round(seconds / 60)) : "";
+}
+
+function getDurationSeconds(points) {
   const first = Date.parse(points[0].time);
   const last = Date.parse(points[points.length - 1].time);
-  if (Number.isNaN(first) || Number.isNaN(last) || last <= first) return "";
-  return formatMinutes(Math.round((last - first) / 60000));
+  if (Number.isNaN(first) || Number.isNaN(last) || last <= first) return 0;
+  return Math.round((last - first) / 1000);
 }
 
 function routeDistance(points) {

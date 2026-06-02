@@ -7,6 +7,8 @@ window.AEROROUTE_CONFIG = {
     lon: -79.38,
     label: "York Region and Toronto",
   },
+  routeApiUrl: "http://localhost:3001/api/route",
+  activitiesApiUrl: "http://localhost:3001/api/activities",
   valhallaUrl: "http://localhost:8002",
   useValhalla: true,
   elevationProvider: "opentopodata",

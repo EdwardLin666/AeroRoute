@@ -39,16 +39,16 @@ Weather provider: OpenWeatherMap
 Weather units: Metric
 Weather API key: Stored locally in config.js; do not commit
 Weather call budget: 1000 calls/day plan; prototype caches weather for 30 minutes
-Routing engine: TBD
+Routing engine: Valhalla
 OSM extract URL: GTA BBBike `.osm.pbf` placed in custom_files; North America file deleted
 Elevation provider: OpenTopoData ASTER 30m
 Elevation API key: none needed for public API
 Elevation coverage checked: yes, York Region and Toronto returned values
-Database provider: TBD
-User accounts needed: TBD
-Sample GPX files ready: TBD
-Logo/brand ready: TBD
-Preferred first milestone: TBD
+Database provider: Local PostgreSQL/PostGIS in Docker
+User accounts needed: Later
+Sample GPX files ready: yes, stored locally in gpx_samples
+Logo/brand ready: yes
+Preferred first milestone: Routing MVP with Next.js app, Valhalla backend, real OSM data, and custom route preferences
 ```
 
 ## Step-by-step collection checklist
@@ -179,6 +179,8 @@ Local compose file: C:\AeroRoute\docker-compose.valhalla.yml
 Valhalla local service: running at http://localhost:8002
 Test bicycle route: OK, 28.213 km
 Website Valhalla integration: wired in app.js with preset route points
+Backend route API: C:\AeroRoute\backend\server.js at http://localhost:3001/api/route
+Backend activity API: C:\AeroRoute\backend\server.js at http://localhost:3001/api/activities
 ```
 
 Important: use the GTA BBBike extract for the first local routing test.
@@ -201,24 +203,52 @@ docker logs -f aeroroute-valhalla
 .\routing\test-valhalla-route.ps1
 ```
 
-6. Open `index.html`, choose preset start/finish points, and click `Build Route`.
+6. Start the local route backend:
 
-The website calls:
+```powershell
+node .\backend\server.js
+```
+
+7. Open the local website:
+
+```text
+http://localhost:3001
+```
+
+8. Choose preset start/finish points and click `Build Route`.
+
+The website calls the local backend:
+
+```text
+http://localhost:3001/api/route
+```
+
+The backend calls Valhalla:
 
 ```text
 http://localhost:8002/route
 ```
 
-The browser request uses `Content-Type: text/plain` intentionally. Valhalla accepts the JSON body, and this avoids a CORS preflight request because Valhalla responds `405` to `OPTIONS`.
+This keeps the browser from talking to Valhalla directly. The backend receives start, finish, and preference values, converts them into Valhalla bicycle costing options, decodes the route shape, and returns browser-friendly coordinates.
+
+The activity feed also uses the local backend:
+
+```text
+GET http://localhost:3001/api/activities
+POST http://localhost:3001/api/activities
+DELETE http://localhost:3001/api/activities
+```
+
+Imported GPX files are parsed in the browser, then saved into Docker PostgreSQL/PostGIS. Refreshing the page reloads saved rides from the database.
 
 If Valhalla is not running, the website falls back to the demo route.
 
 Current limitations:
 
 - Start/finish are preset places, not address search yet.
-- Route preferences are mapped to basic Valhalla bicycle options; wind-aware costing is still future work.
+- Route preferences are mapped to basic Valhalla bicycle options in `backend/server.js`; wind-aware costing is still future work.
 - Elevation is not connected to Valhalla yet.
-- The static website calls Valhalla directly. A production app should call it through a backend API.
+- This is a local development backend, not a production deployment.
 
 Recommended path:
 
@@ -272,13 +302,68 @@ Coverage checked:
 
 ### Step 6: Decide where activities will be saved
 
+Status: selected for local development, ready to start.
+
 The prototype parses GPX files in the browser, but a real app needs storage.
 
-Recommended options:
+Selected option:
 
-- Supabase Postgres: easiest hosted PostgreSQL/PostGIS path.
-- Local PostgreSQL/PostGIS in Docker: good for development.
-- Neon or Railway Postgres: also fine, but confirm PostGIS support.
+- Local PostgreSQL/PostGIS in Docker.
+
+Collected:
+
+```text
+Database provider: Local PostgreSQL/PostGIS in Docker
+PostGIS supported: yes
+User accounts needed: later
+Local compose file: C:\AeroRoute\docker-compose.database.yml
+Starter schema: C:\AeroRoute\database\init\01_schema.sql
+```
+
+This creates a local database named `aeroroute` with:
+
+- `activities`: one row per saved ride or imported GPX file.
+- `activity_points`: individual GPS points for each activity.
+- PostGIS indexes for route and point geometry.
+
+Start it from `C:\AeroRoute`:
+
+```powershell
+docker compose -f docker-compose.database.yml up -d
+```
+
+Check that it is running:
+
+```powershell
+docker ps
+```
+
+Optional database connection details for local tools:
+
+```text
+Host: localhost
+Port: 5432
+Database: aeroroute
+User: aeroroute
+Password: aeroroute_dev_password
+```
+
+Important: this password is only for local development. Use a real secret before deploying anything public.
+
+If you want to stop the database but keep the saved data:
+
+```powershell
+docker compose -f docker-compose.database.yml down
+```
+
+If you want to delete the local database data and rebuild from the schema:
+
+```powershell
+docker compose -f docker-compose.database.yml down -v
+docker compose -f docker-compose.database.yml up -d
+```
+
+Original collection prompt:
 
 Collect:
 
@@ -290,7 +375,21 @@ User accounts needed:
 
 ### Step 7: Gather sample activity files
 
+Status: done for local development.
+
 Sample rides help test upload, maps, distance, elevation gain, and stats.
+
+Collected:
+
+```text
+Sample GPX files ready: yes
+Sample GPX folder: C:\AeroRoute\gpx_samples
+GPX file count: 4
+Need FIT support: later
+Ride examples: mixed local rides plus Tour de Simcoe 2025
+```
+
+Privacy note: `gpx_samples/` is ignored by git because GPX files can contain exact location and timestamp history.
 
 Collect:
 
@@ -301,12 +400,24 @@ Collect:
 What to send me:
 
 ```text
-Sample GPX files ready:
-Need FIT support:
-Ride examples:
+Sample GPX files ready: yes, 4 files in gpx_samples/
+Need FIT support: later
+Ride examples: local road rides, one short test ride, one longer Tour de Simcoe 2025 ride
 ```
 
 ### Step 8: Collect brand and content
+Status: done for local development.
+
+Collected:
+
+```text
+Logo ready: yes
+Brand colors: cold colors; current color direction is good
+Tagline: Find the best cycling route based on today's weather and elevation
+Style references: current website style is good
+Contact email: lhjlhjlhjlhjlhjlhj8@gmail.com
+```
+
 
 Collect:
 
@@ -328,13 +439,21 @@ Contact email:
 
 ### Step 9: Decide the first real build target
 
+Status: done.
+
 Recommended milestone:
 
 ```text
-MVP: Next.js app with real MapTiler map, weather endpoint, GPX upload, and demo routing.
+MVP: Local MVP with MapTiler map, OpenWeatherMap weather, Valhalla routing, Docker PostGIS storage, and GPX import.
 ```
 
 More advanced milestone:
+
+```text
+Routing MVP: Next.js app plus Valhalla backend using real OSM data and custom route preferences.
+```
+
+Selected milestone:
 
 ```text
 Routing MVP: Next.js app plus Valhalla backend using real OSM data and custom route preferences.

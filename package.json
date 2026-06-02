@@ -1,0 +1,12 @@
+{
+  "name": "aeroroute",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node backend/server.js",
+    "check": "node --check backend/server.js && node --check app.js"
+  },
+  "dependencies": {
+    "pg": "^8.12.0"
+  }
+}
