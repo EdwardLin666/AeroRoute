@@ -642,7 +642,7 @@ async function buildValhallaRoute() {
     state.activeRouteCoordinates = coordinates;
     state.routeSource = "valhalla";
     renderValhallaRoute(summary, values, coordinates);
-    setRouteStatus("Live backend route", "live");
+    setRouteStatus(makeBackendRouteStatus(data.wind), "live");
   } catch (error) {
     state.routeSource = "demo";
     setRouteStatus("Route backend unavailable, showing demo route", "error");
@@ -650,6 +650,15 @@ async function buildValhallaRoute() {
   } finally {
     setRouteLoading(false);
   }
+}
+
+function makeBackendRouteStatus(wind) {
+  if (!wind?.enabled) return "Live backend route";
+  if (!wind.weatherAvailable) return "Live backend route, weather unavailable";
+
+  const windLabel =
+    wind.penalty >= 0.5 ? "strong headwind" : wind.penalty >= 0.2 ? "some headwind" : "low headwind";
+  return `Live backend route, ${windLabel}`;
 }
 
 function makeRouteApiRequest(start, finish, values) {

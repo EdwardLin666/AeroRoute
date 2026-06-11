@@ -229,7 +229,7 @@ The backend calls Valhalla:
 http://localhost:8002/route
 ```
 
-This keeps the browser from talking to Valhalla directly. The backend receives start, finish, and preference values, converts them into Valhalla bicycle costing options, decodes the route shape, and returns browser-friendly coordinates.
+This keeps the browser from talking to Valhalla directly. The backend receives start, finish, and preference values, checks current wind through OpenWeatherMap when `Avoid headwinds` is enabled, converts the request into Valhalla bicycle costing options, decodes the route shape, and returns browser-friendly coordinates.
 
 The activity feed also uses the local backend:
 
@@ -246,7 +246,7 @@ If Valhalla is not running, the website falls back to the demo route.
 Current limitations:
 
 - Start/finish are preset places, not address search yet.
-- Route preferences are mapped to basic Valhalla bicycle options in `backend/server.js`; wind-aware costing is still future work.
+- Route preferences are mapped to Valhalla bicycle options in `backend/server.js`; headwind-aware routing uses cached OpenWeatherMap wind data.
 - Elevation is not connected to Valhalla yet.
 - This is a local development backend, not a production deployment.
 

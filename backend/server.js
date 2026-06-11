@@ -6,6 +6,11 @@ const { Pool } = require("pg");
 const PORT = Number(process.env.AEROROUTE_BACKEND_PORT || 3001);
 const VALHALLA_URL = process.env.VALHALLA_URL || "http://localhost:8002";
 const REQUEST_TIMEOUT_MS = Number(process.env.VALHALLA_TIMEOUT_MS || 15000);
+const LOCAL_CONFIG = readLocalConfig();
+const OPENWEATHERMAP_API_KEY =
+  process.env.OPENWEATHERMAP_API_KEY || LOCAL_CONFIG.openWeatherMapApiKey || "";
+const WEATHER_UNITS = process.env.WEATHER_UNITS || LOCAL_CONFIG.weatherUnits || "metric";
+const WEATHER_CACHE_MS = Number(process.env.WEATHER_CACHE_MS || 30 * 60 * 1000);
 const DATABASE_URL =
   process.env.DATABASE_URL ||
   "postgres://aeroroute:aeroroute_dev_password@localhost:5432/aeroroute";
@@ -21,6 +26,7 @@ const CONTENT_TYPES = {
   ".jpeg": "image/jpeg",
 };
 const pool = new Pool({ connectionString: DATABASE_URL });
+const weatherCache = new Map();
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -42,6 +48,7 @@ const server = http.createServer(async (request, response) => {
         ok: true,
         service: "aeroroute-backend",
         valhallaUrl: VALHALLA_URL,
+        weatherConfigured: Boolean(OPENWEATHERMAP_API_KEY),
       });
       return;
     }
@@ -95,7 +102,9 @@ async function buildRoute(body) {
   const start = normalizePoint(body?.start, "start");
   const finish = normalizePoint(body?.finish, "finish");
   const preferences = normalizePreferences(body?.preferences || {});
-  const valhallaRequest = makeValhallaRequest(start, finish, preferences);
+  const weather = await getRouteWeather(start, finish, preferences);
+  const wind = makeWindAdjustment(start, finish, preferences, weather);
+  const valhallaRequest = makeValhallaRequest(start, finish, preferences, wind);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -129,6 +138,7 @@ async function buildRoute(body) {
       start,
       finish,
       preferences,
+      wind,
       summary: {
         length: Number(summary.length || 0),
         time: Number(summary.time || 0),
@@ -356,14 +366,91 @@ function formatDuration(seconds) {
   return remaining ? `${hours}h ${remaining}m` : `${hours}h`;
 }
 
-function makeValhallaRequest(start, finish, preferences) {
+async function getRouteWeather(start, finish, preferences) {
+  if (!preferences.avoidHeadwinds || !OPENWEATHERMAP_API_KEY) {
+    return null;
+  }
+
+  const midpoint = {
+    lat: (start.lat + finish.lat) / 2,
+    lon: (start.lon + finish.lon) / 2,
+  };
+  const cacheKey = `${midpoint.lat.toFixed(2)},${midpoint.lon.toFixed(2)},${WEATHER_UNITS}`;
+  const cached = weatherCache.get(cacheKey);
+
+  if (cached && Date.now() - cached.savedAt < WEATHER_CACHE_MS) {
+    return cached.weather;
+  }
+
+  const query = new URLSearchParams({
+    lat: String(midpoint.lat),
+    lon: String(midpoint.lon),
+    units: WEATHER_UNITS,
+    appid: OPENWEATHERMAP_API_KEY,
+  });
+
+  try {
+    const response = await fetch(`https://api.openweathermap.org/data/2.5/weather?${query}`);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const weather = {
+      provider: "OpenWeatherMap",
+      location: data.name || "route midpoint",
+      windSpeed: Number(data.wind?.speed || 0),
+      windDirection: Number(data.wind?.deg || 0),
+      units: WEATHER_UNITS,
+      fetchedAt: new Date().toISOString(),
+    };
+    weatherCache.set(cacheKey, { weather, savedAt: Date.now() });
+    return weather;
+  } catch (error) {
+    return null;
+  }
+}
+
+function makeWindAdjustment(start, finish, preferences, weather) {
+  const routeBearing = calculateBearing(start, finish);
+  const windDirection = Number(weather?.windDirection);
+  const windSpeed = Number(weather?.windSpeed || 0);
+  const directionDifference = Number.isFinite(windDirection)
+    ? angleDifference(routeBearing, windDirection)
+    : null;
+  const headwindFactor =
+    directionDifference === null
+      ? 0
+      : Math.max(0, Math.cos(toRadians(directionDifference)));
+  const windStrength = clamp(windSpeed / (WEATHER_UNITS === "imperial" ? 18 : 8), 0, 1);
+  const preferenceStrength = preferences.avoidHeadwinds ? preferences.wind / 100 : 0;
+  const penalty = clamp(headwindFactor * windStrength * preferenceStrength, 0, 1);
+
+  return {
+    enabled: Boolean(preferences.avoidHeadwinds),
+    weatherAvailable: Boolean(weather),
+    provider: weather?.provider || null,
+    location: weather?.location || null,
+    routeBearing: Math.round(routeBearing),
+    windDirection: Number.isFinite(windDirection) ? Math.round(windDirection) : null,
+    windSpeed,
+    units: weather?.units || WEATHER_UNITS,
+    directionDifference:
+      directionDifference === null ? null : Math.round(directionDifference),
+    headwindFactor: Number(headwindFactor.toFixed(3)),
+    penalty: Number(penalty.toFixed(3)),
+  };
+}
+
+function makeValhallaRequest(start, finish, preferences, wind) {
   const wantsGravel = preferences.surface === "gravel" || preferences.gravel >= 65;
   const wantsPavement = preferences.surface === "pavement";
-  const roadUse = preferences.preferBikeLanes
+  const baseRoadUse = preferences.preferBikeLanes
     ? 0.28
     : wantsPavement
       ? 0.62
       : 0.48;
+  const windPenalty = wind?.enabled ? wind.penalty || 0 : 0;
+  const roadUse = baseRoadUse - windPenalty * 0.18;
+  const hillUse = preferences.climb / 100 - windPenalty * 0.12;
+  const livingStreetsUse = (preferences.scenic ? 0.72 : 0.55) + windPenalty * 0.18;
 
   return {
     locations: [
@@ -381,14 +468,61 @@ function makeValhallaRequest(start, finish, preferences) {
       bicycle: {
         bicycle_type: wantsGravel ? "Hybrid" : "Road",
         use_roads: clamp(roadUse, 0, 1),
-        use_hills: clamp(preferences.climb / 100, 0, 1),
-        use_living_streets: preferences.scenic ? 0.72 : 0.55,
+        use_hills: clamp(hillUse, 0, 1),
+        use_living_streets: clamp(livingStreetsUse, 0, 1),
       },
     },
     directions_options: {
       units: "kilometers",
     },
   };
+}
+
+function calculateBearing(start, finish) {
+  const lat1 = toRadians(start.lat);
+  const lat2 = toRadians(finish.lat);
+  const deltaLon = toRadians(finish.lon - start.lon);
+  const y = Math.sin(deltaLon) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(deltaLon);
+  return normalizeDegrees(toDegrees(Math.atan2(y, x)));
+}
+
+function angleDifference(a, b) {
+  const difference = Math.abs(normalizeDegrees(a) - normalizeDegrees(b));
+  return Math.min(difference, 360 - difference);
+}
+
+function normalizeDegrees(degrees) {
+  return ((degrees % 360) + 360) % 360;
+}
+
+function toRadians(degrees) {
+  return (degrees * Math.PI) / 180;
+}
+
+function toDegrees(radians) {
+  return (radians * 180) / Math.PI;
+}
+
+function readLocalConfig() {
+  const configPath = path.resolve(__dirname, "..", "config.js");
+
+  try {
+    const source = fs.readFileSync(configPath, "utf8");
+    return {
+      openWeatherMapApiKey: readConfigString(source, "openWeatherMapApiKey"),
+      weatherUnits: readConfigString(source, "weatherUnits"),
+    };
+  } catch (error) {
+    return {};
+  }
+}
+
+function readConfigString(source, key) {
+  const match = source.match(new RegExp(`${key}:\\s*["']([^"']+)["']`));
+  return match ? match[1] : "";
 }
 
 function normalizePoint(point, fieldName) {
