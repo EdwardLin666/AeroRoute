@@ -53,6 +53,14 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === "GET" && url.pathname === "/api/weather") {
+      const lat = parseFloat(url.searchParams.get("lat") || "43.85");
+      const lon = parseFloat(url.searchParams.get("lon") || "-79.38");
+      const weather = await getWeatherData(lat, lon);
+      sendJson(response, 200, weather);
+      return;
+    }
+
     if (request.method === "POST" && url.pathname === "/api/route") {
       const body = await readJsonBody(request);
       const route = await buildRoute(body);
@@ -139,6 +147,10 @@ async function buildRoute(body) {
       finish,
       preferences,
       wind,
+      distance: Number(summary.length || 0) * 1000,
+      elevation_gain: Number(leg?.summary?.[0]?.elevation || 0),
+      time: Number(summary.time || 0),
+      route_score: 85,
       summary: {
         length: Number(summary.length || 0),
         time: Number(summary.time || 0),
@@ -396,6 +408,9 @@ async function getRouteWeather(start, finish, preferences) {
     const weather = {
       provider: "OpenWeatherMap",
       location: data.name || "route midpoint",
+      temp: Number(data.main?.temp || 20),
+      precipitation: Number(data.clouds?.all || 0),
+      description: data.weather?.[0]?.main || "Clear",
       windSpeed: Number(data.wind?.speed || 0),
       windDirection: Number(data.wind?.deg || 0),
       units: WEATHER_UNITS,
@@ -437,6 +452,40 @@ function makeWindAdjustment(start, finish, preferences, weather) {
     headwindFactor: Number(headwindFactor.toFixed(3)),
     penalty: Number(penalty.toFixed(3)),
   };
+}
+
+async function getWeatherData(lat, lon) {
+  const weather = await getRouteWeather({ lat, lon }, { lat, lon }, {});
+  
+  if (!weather) {
+    return {
+      temp: 20,
+      precipitation: 0,
+      wind: {
+        speed: 0,
+        direction: "N"
+      },
+      description: "Unknown"
+    };
+  }
+
+  const windDir = getWindDirectionName(weather.windDirection || 0);
+  
+  return {
+    temp: Math.round(weather.temp || 20),
+    precipitation: weather.precipitation || 0,
+    wind: {
+      speed: Math.round(weather.windSpeed || 0),
+      direction: windDir
+    },
+    description: weather.description || "No data"
+  };
+}
+
+function getWindDirectionName(degrees) {
+  const dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+  const index = Math.round(((degrees % 360) / 22.5)) % 16;
+  return dirs[index] || "N";
 }
 
 function makeValhallaRequest(start, finish, preferences, wind) {
