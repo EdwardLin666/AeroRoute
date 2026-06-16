@@ -1,0 +1,9 @@
+config.js
+node_modules/
+.env
+.env.*
+custom_files/
+valhalla/
+planet*/
+gpx_samples/
+codex_log.md
